@@ -19,10 +19,46 @@ service cloud.firestore {
              (!('privateMonths' in data) || (data.privateMonths is list && data.privateMonths.size() <= 200));
     }
 
+    function isValidSnapshot(data) {
+      return data.keys().hasAll(['id', 'createdAt', 'action', 'workspace', 'summary', 'snapshot']) &&
+             data.keys().hasOnly(['id', 'createdAt', 'action', 'workspace', 'summary', 'snapshot']) &&
+             isValidId(data.id) &&
+             data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 64 &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 200 &&
+             data.workspace is string && data.workspace in ['jagodno', 'private'] &&
+             data.summary is map &&
+             data.snapshot is map &&
+             isValidJournal(data.snapshot);
+    }
+
+    function isValidHistoryIndex(data) {
+      return data.keys().hasAll(['entries', 'updatedAt']) &&
+             data.keys().hasOnly(['entries', 'updatedAt']) &&
+             data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 64 &&
+             data.entries is list &&
+             data.entries.size() <= 50 &&
+             (data.entries.size() == 0 || data.entries[0] is map);
+    }
+
     // Journal document for real-time multi-device sync
     match /journal/{docId} {
       allow read: if isValidId(docId);
       allow create, update: if isValidId(docId) && isValidJournal(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Point-in-time backup snapshots (immutable contents, individual old copies may be deleted)
+    match /journal_history/{snapshotId} {
+      allow get: if isValidId(snapshotId);
+      allow create: if isValidId(snapshotId) && isValidSnapshot(request.resource.data);
+      allow update: if false;
+      allow delete: if isValidId(snapshotId);
+    }
+
+    // Lightweight metadata index of recent snapshots
+    match /journal_meta/{docId} {
+      allow get: if isValidId(docId);
+      allow create, update: if isValidId(docId) && isValidHistoryIndex(request.resource.data);
       allow delete: if false;
     }
   }

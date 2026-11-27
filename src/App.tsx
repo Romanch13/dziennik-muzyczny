@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   WorkshopDatabase, 
   MonthData, 
@@ -27,8 +27,8 @@ import { AddLessonModal } from './components/AddLessonModal';
 import { AddExtraLessonModal } from './components/AddExtraLessonModal';
 import { AddMonthModal } from './components/AddMonthModal';
 import { StudentStatsModal } from './components/StudentStatsModal';
+import { HistoryModal } from './components/HistoryModal';
 import { 
-  RotateCcw, 
   Check, 
   Loader2, 
   AlertCircle,
@@ -46,7 +46,12 @@ import {
   getJournalFromFirestore, 
   saveJournalToFirestore, 
   subscribeToJournal, 
-  testFirestoreConnection 
+  testFirestoreConnection,
+  saveJournalSnapshot,
+  getJournalHistoryEntries,
+  getJournalSnapshotById,
+  deleteJournalSnapshot,
+  deleteOldJournalSnapshots
 } from './services/firebase';
 
 // SHA-256 helper for client-side password validation in offline / GitHub Pages mode
@@ -88,6 +93,13 @@ function getStoredOrInitialDatabase(): WorkshopDatabase {
   }
   const base = initialDatabaseJson as unknown as WorkshopDatabase;
   return ensureWorkspaces(base);
+}
+
+function getLastModifiedMs(db?: WorkshopDatabase | null): number {
+  const raw = db?.settings?.lastModified;
+  if (!raw) return 0;
+  const ms = new Date(raw).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
 }
 
 export default function App() {
@@ -186,9 +198,9 @@ export default function App() {
   const [isStatsOpen, setIsStatsOpen] = useState(false);
   const [isAddExtraOpen, setIsAddExtraOpen] = useState(false);
   const [isAddMonthOpen, setIsAddMonthOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [monthToDelete, setMonthToDelete] = useState<{ id: string; name: string } | null>(null);
   const [isDeletingMonth, setIsDeletingMonth] = useState(false);
-  const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [addLessonTarget, setAddLessonTarget] = useState<{
     weekId: string;
     dayKey: string;
@@ -196,7 +208,17 @@ export default function App() {
     dayOfWeek: string;
   } | null>(null);
 
-  // 1. Fetch journal from backend if available, fallback smoothly to local cached state
+  // Refs to prevent startup race conditions & manage automatic history checkpoints
+  const hasLoadedFromCloudRef = useRef<boolean>(false);
+  const isFirestoreConnectedRef = useRef<boolean>(false);
+  const hasSavedSessionBaselineRef = useRef<boolean>(false);
+  const autoSnapshotTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestDataRef = useRef<WorkshopDatabase>(data);
+  useEffect(() => {
+    latestDataRef.current = data;
+  }, [data]);
+
+  // 1. Fetch journal from backend if available, NEVER overwriting newer local or Firestore cloud data
   const fetchJournal = useCallback(async () => {
     try {
       const res = await fetch('/api/journal');
@@ -204,9 +226,18 @@ export default function App() {
       if (res.ok && contentType.includes('application/json')) {
         const json: WorkshopDatabase = await res.json();
         if (json && Array.isArray(json.months)) {
+          setIsBackendOnline(true);
+          // Critical safeguard: never clobber data already loaded from Cloud Firestore or newer local data
+          if (hasLoadedFromCloudRef.current || isFirestoreConnectedRef.current) {
+            return;
+          }
+          const currentMs = getLastModifiedMs(latestDataRef.current);
+          const backendMs = getLastModifiedMs(json);
+          if (backendMs <= currentMs && currentMs > 0) {
+            return;
+          }
           const normalized = ensureWorkspaces(json);
           setData(normalized);
-          setIsBackendOnline(true);
           try {
             localStorage.setItem('wm_journal_database', JSON.stringify(normalized));
           } catch {
@@ -260,9 +291,9 @@ export default function App() {
     fetchJournal();
   }, [fetchJournal]);
 
-  // 2. Real-time sync via Server-Sent Events (SSE) only when backend is active
+  // 2. Real-time sync via Server-Sent Events (SSE) only when backend is active and Firestore isn't primary
   useEffect(() => {
-    if (!isBackendOnline) return;
+    if (!isBackendOnline || isRealtimeConnected) return;
 
     let eventSource: EventSource | null = null;
     try {
@@ -351,11 +382,13 @@ export default function App() {
 
     testFirestoreConnection().then(async (online) => {
       if (online) {
+        isFirestoreConnectedRef.current = true;
         setIsRealtimeConnected(true);
         // Load latest cloud data
         try {
           const cloudDb = await getJournalFromFirestore();
           if (cloudDb && Array.isArray(cloudDb.months) && cloudDb.months.length > 0) {
+            hasLoadedFromCloudRef.current = true;
             const normalized = ensureWorkspaces(cloudDb);
             setData(normalized);
             try {
@@ -363,19 +396,21 @@ export default function App() {
             } catch {
               // ignore
             }
-          } else {
-            // First time cloud setup: seed initial database to Firestore
+          } else if (cloudDb === null) {
+            // First time cloud setup: seed initial database to Firestore only if doc genuinely does not exist
             const initial = getStoredOrInitialDatabase();
             await saveJournalToFirestore(initial);
+            hasLoadedFromCloudRef.current = true;
           }
         } catch (err) {
-          console.warn('Initial cloud fetch error:', err);
+          console.warn('Initial cloud fetch error (existing cloud data preserved):', err);
         }
 
         // Subscribe to real-time changes from any device
         try {
           unsubscribe = subscribeToJournal((remoteDb) => {
             if (remoteDb && Array.isArray(remoteDb.months) && remoteDb.months.length > 0) {
+              hasLoadedFromCloudRef.current = true;
               const normalized = ensureWorkspaces(remoteDb);
               setData(normalized);
               try {
@@ -398,12 +433,23 @@ export default function App() {
       if (unsubscribe) {
         unsubscribe();
       }
+      if (autoSnapshotTimerRef.current) {
+        clearTimeout(autoSnapshotTimerRef.current);
+      }
     };
   }, []);
 
   // Helper to persist database to local state, localStorage, and Cloud Firestore
   const persistDatabase = useCallback((newData: WorkshopDatabase) => {
-    const normalized = ensureWorkspaces(newData);
+    const stamped: WorkshopDatabase = {
+      ...newData,
+      settings: {
+        ...newData.settings,
+        lastModified: new Date().toISOString()
+      }
+    };
+    const normalized = ensureWorkspaces(stamped);
+    latestDataRef.current = normalized;
     setData(normalized);
     try {
       localStorage.setItem('wm_journal_database', JSON.stringify(normalized));
@@ -415,6 +461,42 @@ export default function App() {
       console.warn('Firestore cloud sync error:', err);
     });
   }, []);
+
+  // Record automatic pre-edit baseline & debounced post-edit snapshots
+  const scheduleAutoSnapshot = useCallback(
+    (prevSnapshot: WorkshopDatabase, actionLabel: string, workspace: WorkspaceType) => {
+      if (!hasSavedSessionBaselineRef.current) {
+        hasSavedSessionBaselineRef.current = true;
+        saveJournalSnapshot(prevSnapshot, 'Stan przed rozpoczęciem edycji', workspace).catch(() => {});
+      }
+      if (autoSnapshotTimerRef.current) {
+        clearTimeout(autoSnapshotTimerRef.current);
+      }
+      autoSnapshotTimerRef.current = setTimeout(() => {
+        saveJournalSnapshot(latestDataRef.current, actionLabel, workspace).catch(() => {});
+      }, 8000);
+    },
+    []
+  );
+
+  const syncFullDatabaseToBackend = useCallback(
+    async (dbToSync: WorkshopDatabase) => {
+      if (!isBackendOnline || !token) return;
+      try {
+        await fetch('/api/journal/update', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify(dbToSync)
+        });
+      } catch (err) {
+        console.warn('Backend full sync warning:', err);
+      }
+    },
+    [isBackendOnline, token]
+  );
 
   // Save changes to backend or localStorage
   const saveMonthToBackend = async (
@@ -454,6 +536,7 @@ export default function App() {
   const updateActiveMonth = (updater: (prev: MonthData) => MonthData) => {
     if (!data || !activeMonth) return;
 
+    const prevDb = data;
     const modified = updater(activeMonth);
     const recalculated = recalculateMonth(modified);
 
@@ -467,7 +550,8 @@ export default function App() {
         privateMonths: updatedMonths,
       };
       persistDatabase(updatedDb);
-      saveMonthToBackend(recalculated, updatedDb, 'private');
+      saveMonthToBackend(recalculated, undefined, 'private');
+      scheduleAutoSnapshot(prevDb, `Automatyczny zapis: ${recalculated.name}`, 'private');
     } else {
       const updatedMonths = data.months.map((m) =>
         m.id === recalculated.id ? recalculated : m
@@ -477,7 +561,8 @@ export default function App() {
         months: updatedMonths,
       };
       persistDatabase(updatedDb);
-      saveMonthToBackend(recalculated, updatedDb, 'jagodno');
+      saveMonthToBackend(recalculated, undefined, 'jagodno');
+      scheduleAutoSnapshot(prevDb, `Automatyczny zapis: ${recalculated.name}`, 'jagodno');
     }
   };
 
@@ -662,6 +747,18 @@ export default function App() {
     if (!isAuthenticated) {
       setIsLoginOpen(true);
       return;
+    }
+
+    if (data && activeMonth) {
+      const targetWeek = activeMonth.weeks.find((w) => w.id === weekId);
+      const targetDay = targetWeek ? findDayInWeek(targetWeek, dayIdentifier) : null;
+      if (targetDay && targetDay.lessons.length > 0) {
+        saveJournalSnapshot(
+          data,
+          `Przed usunięciem dnia: ${targetDay.dayOfWeek} (${targetDay.date})`,
+          activeWorkspace
+        ).catch(() => {});
+      }
     }
 
     updateActiveMonth((month) => {
@@ -927,6 +1024,7 @@ export default function App() {
   const handleAddMonth = (monthName: string, year: number, prefill: boolean) => {
     if (!data) return;
 
+    const prevDb = data;
     const isPrivate = activeWorkspace === 'private';
     const templates = isPrivate ? undefined : data.defaultTemplates;
     const newMonth = generateNewMonth(monthName, year, templates, prefill && !isPrivate);
@@ -940,7 +1038,8 @@ export default function App() {
       };
       persistDatabase(updatedDb);
       setActiveMonthIdPrivate(newMonth.id);
-      saveMonthToBackend(newMonth, updatedDb, 'private');
+      saveMonthToBackend(newMonth, undefined, 'private');
+      scheduleAutoSnapshot(prevDb, `Dodano miesiąc: ${newMonth.name}`, 'private');
     } else {
       const updatedMonths = [...data.months, newMonth];
       const updatedDb: WorkshopDatabase = {
@@ -949,7 +1048,8 @@ export default function App() {
       };
       persistDatabase(updatedDb);
       setActiveMonthIdJagodno(newMonth.id);
-      saveMonthToBackend(newMonth, updatedDb, 'jagodno');
+      saveMonthToBackend(newMonth, undefined, 'jagodno');
+      scheduleAutoSnapshot(prevDb, `Dodano miesiąc: ${newMonth.name}`, 'jagodno');
     }
   };
 
@@ -966,6 +1066,13 @@ export default function App() {
 
     const monthId = monthToDelete.id;
     setIsDeletingMonth(true);
+
+    // Save safety snapshot before deleting a month
+    await saveJournalSnapshot(
+      data,
+      `Przed usunięciem miesiąca: ${monthToDelete.name}`,
+      activeWorkspace
+    ).catch(() => {});
 
     const isPrivate = activeWorkspace === 'private';
     const prevMonths = isPrivate ? (data.privateMonths || []) : data.months;
@@ -1001,51 +1108,6 @@ export default function App() {
     setIsDeletingMonth(false);
   };
 
-  const handleResetDataClick = () => {
-    if (!token || !isAuthenticated) {
-      setIsLoginOpen(true);
-      return;
-    }
-    setIsResetConfirmOpen(true);
-  };
-
-  const confirmResetData = async () => {
-    if (!token || !isAuthenticated) return;
-    setIsResetConfirmOpen(false);
-    setIsSaving(true);
-
-    if (activeWorkspace === 'private') {
-      const freshPrivate = createEmptyPrivateMonths(data.months);
-      const updatedDb: WorkshopDatabase = {
-        ...data,
-        privateMonths: freshPrivate
-      };
-      persistDatabase(updatedDb);
-      setActiveMonthIdPrivate(freshPrivate[0]?.id || '');
-      showToast('Wyczyszczono dane pracy prywatnej.');
-    } else {
-      if (isBackendOnline) {
-        try {
-          await fetch('/api/journal/reset', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}` }
-          });
-        } catch (err) {
-          console.error('Reset error on backend:', err);
-        }
-      }
-      const freshData = JSON.parse(JSON.stringify(initialDatabaseJson)) as WorkshopDatabase;
-      const merged = ensureWorkspaces(freshData);
-      persistDatabase(merged);
-      if (merged.months?.length > 0) {
-        setActiveMonthIdJagodno(merged.months[0].id);
-      }
-      showToast('Przywrócono domyślne dane Warsztatu na Jagodnie.');
-    }
-    setLastSaved(new Date().toLocaleTimeString('pl-PL'));
-    setIsSaving(false);
-  };
-
   const handleExportJson = () => {
     try {
       const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(data, null, 2));
@@ -1071,14 +1133,26 @@ export default function App() {
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const text = event.target?.result as string;
         const parsed = JSON.parse(text);
         if (parsed && Array.isArray(parsed.months) && parsed.months.length > 0) {
-          persistDatabase(parsed);
-          if (parsed.months[0]?.id) {
-            setActiveMonthId(parsed.months[0].id);
+          if (data) {
+            await saveJournalSnapshot(
+              data,
+              `Przed wgraniem pliku JSON (${file.name})`,
+              activeWorkspace
+            ).catch(() => {});
+          }
+          const normalized = ensureWorkspaces(parsed);
+          persistDatabase(normalized);
+          await syncFullDatabaseToBackend(normalized);
+          if (normalized.months[0]?.id) {
+            setActiveMonthIdJagodno(normalized.months[0].id);
+          }
+          if (normalized.privateMonths?.[0]?.id) {
+            setActiveMonthIdPrivate(normalized.privateMonths[0].id);
           }
           showToast('Baza danych została pomyślnie zaimportowana i zsynchronizowana!');
         } else {
@@ -1091,6 +1165,103 @@ export default function App() {
     };
     reader.readAsText(file);
     e.target.value = '';
+  };
+
+  // History modal handlers
+  const handleCreateManualSnapshot = async () => {
+    if (!data) return;
+    await saveJournalSnapshot(data, 'Ręczna kopia zapasowa', activeWorkspace);
+    showToast('Zapisano punkt przywracania w historii zmian!');
+  };
+
+  const handleRestoreSnapshot = async (snapshotId: string): Promise<boolean> => {
+    if (!isAuthenticated || !token || !data) {
+      setIsLoginOpen(true);
+      return false;
+    }
+    try {
+      const snap = await getJournalSnapshotById(snapshotId);
+      if (!snap || !snap.snapshot || !Array.isArray(snap.snapshot.months)) {
+        showToast('Nie udało się odczytać wybranej kopii zapasowej.');
+        return false;
+      }
+
+      // Save current state before overwriting with restored snapshot
+      await saveJournalSnapshot(
+        data,
+        `Przed przywróceniem wersji z ${new Date(snap.createdAt).toLocaleString('pl-PL')}`,
+        activeWorkspace
+      ).catch(() => {});
+
+      const restored = ensureWorkspaces(snap.snapshot);
+      persistDatabase(restored);
+      await syncFullDatabaseToBackend(restored);
+
+      if (restored.months.length > 0 && !restored.months.some((m) => m.id === activeMonthIdJagodno)) {
+        setActiveMonthIdJagodno(restored.months[0].id);
+      }
+      if (
+        restored.privateMonths &&
+        restored.privateMonths.length > 0 &&
+        !restored.privateMonths.some((m) => m.id === activeMonthIdPrivate)
+      ) {
+        setActiveMonthIdPrivate(restored.privateMonths[0].id);
+      }
+
+      setLastSaved(new Date().toLocaleTimeString('pl-PL'));
+      showToast('Przywrócono wybraną wersję dziennika!');
+      return true;
+    } catch (err) {
+      console.error('Restore snapshot error:', err);
+      showToast('Błąd podczas przywracania wersji.');
+      return false;
+    }
+  };
+
+  const handleDownloadSnapshot = async (snapshotId: string): Promise<void> => {
+    try {
+      const snap = await getJournalSnapshotById(snapshotId);
+      if (!snap || !snap.snapshot) {
+        showToast('Nie znaleziono danych wybranej kopii.');
+        return;
+      }
+      const dataStr =
+        'data:text/json;charset=utf-8,' +
+        encodeURIComponent(JSON.stringify(snap.snapshot, null, 2));
+      const downloadAnchor = document.createElement('a');
+      downloadAnchor.setAttribute('href', dataStr);
+      downloadAnchor.setAttribute(
+        'download',
+        `dziennik_historia_${snap.createdAt.slice(0, 19).replace(/[:T]/g, '-')}.json`
+      );
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+      showToast('Pobrano kopię historyczną JSON!');
+    } catch (err) {
+      console.error('Download snapshot error:', err);
+      showToast('Błąd pobierania kopii historycznej.');
+    }
+  };
+
+  const handleDeleteSnapshot = async (snapshotId: string): Promise<void> => {
+    if (!isAuthenticated) {
+      setIsLoginOpen(true);
+      return;
+    }
+    await deleteJournalSnapshot(snapshotId);
+    showToast('Usunięto wybraną kopię z historii.');
+  };
+
+  const handleDeleteOldSnapshots = async (keepCount: number): Promise<void> => {
+    if (!isAuthenticated) {
+      setIsLoginOpen(true);
+      return;
+    }
+    const removed = await deleteOldJournalSnapshots(keepCount);
+    if (removed > 0) {
+      showToast(`Usunięto ${removed} starszych kopii z historii.`);
+    }
   };
 
   if (isLoading) {
@@ -1139,6 +1310,7 @@ export default function App() {
         onLogout={handleLogout}
         onOpenChangePassword={() => setIsChangePasswordOpen(true)}
         onOpenStats={() => setIsStatsOpen(true)}
+        onOpenHistory={() => setIsHistoryOpen(true)}
         onExportExcel={() =>
           activeMonth &&
           exportMonthToExcel(
@@ -1182,15 +1354,6 @@ export default function App() {
                 </span>
               )}
             </div>
-
-            <button
-              onClick={handleResetDataClick}
-              className="text-[11px] text-slate-400 hover:text-rose-400 underline flex items-center gap-1 cursor-pointer"
-              title={activeWorkspace === 'private' ? 'Wyczyść dane pracy prywatnej' : 'Przywróć dane z arkusza Excel'}
-            >
-              <RotateCcw className="w-3 h-3" />
-              {activeWorkspace === 'private' ? 'Wyczyść dane prywatne' : 'Przywróć arkusz źródłowy'}
-            </button>
           </div>
         )}
 
@@ -1393,6 +1556,22 @@ export default function App() {
         month={activeMonth}
       />
 
+      <HistoryModal
+        isOpen={isHistoryOpen}
+        onClose={() => setIsHistoryOpen(false)}
+        isAuthenticated={isAuthenticated}
+        onRequireLogin={() => {
+          setIsHistoryOpen(false);
+          setIsLoginOpen(true);
+        }}
+        loadHistoryEntries={getJournalHistoryEntries}
+        onCreateManualSnapshot={handleCreateManualSnapshot}
+        onRestoreSnapshot={handleRestoreSnapshot}
+        onDownloadSnapshot={handleDownloadSnapshot}
+        onDeleteSnapshot={handleDeleteSnapshot}
+        onDeleteOldSnapshots={handleDeleteOldSnapshots}
+      />
+
       {addLessonTarget && (
         <AddLessonModal
           isOpen={Boolean(addLessonTarget)}
@@ -1462,45 +1641,6 @@ export default function App() {
                     <span>Usuń bezpowrotnie</span>
                   </>
                 )}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Reset Confirmation Modal */}
-      {isResetConfirmOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-150">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4 backdrop-blur-2xl">
-            <div className="flex items-start gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0">
-                <RotateCcw className="w-6 h-6" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Przywrócić arkusz źródłowy?
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Ta operacja przywróci pierwotną wersję danych z pliku Excel. Wszelkie bieżące edycje zostaną zastąpione.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setIsResetConfirmOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
-              >
-                Anuluj
-              </button>
-              <button
-                type="button"
-                onClick={confirmResetData}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white shadow-md shadow-amber-600/30 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Przywróć dane</span>
               </button>
             </div>
           </div>

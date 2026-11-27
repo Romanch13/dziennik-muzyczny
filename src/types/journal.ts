@@ -95,3 +95,25 @@ export interface CopiedDayTemplate {
     price: number;
   }>;
 }
+
+export interface JournalSnapshotSummary {
+  jagodnoMonthsCount: number;
+  jagodnoTotal: number;
+  jagodnoLessonsCount: number;
+  privateMonthsCount: number;
+  privateTotal: number;
+  privateLessonsCount: number;
+}
+
+export interface JournalSnapshotEntry {
+  id: string;
+  createdAt: string;
+  action: string;
+  workspace: WorkspaceType;
+  summary: JournalSnapshotSummary;
+}
+
+export interface JournalSnapshot extends JournalSnapshotEntry {
+  snapshot: WorkshopDatabase;
+}
+

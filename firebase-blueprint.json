@@ -2,9 +2,14 @@
   "entities": {
     "JournalDocument": {
       "title": "JournalDocument",
-      "description": "Complete journal data including school info, templates, settings, and months",
+      "description": "Complete journal data including school info, templates, settings, Jagodno months, and private months",
       "type": "object",
       "properties": {
+        "activeWorkspace": {
+          "type": "string",
+          "enum": ["jagodno", "private"],
+          "description": "Default active workspace tab"
+        },
         "schoolInfo": {
           "type": "object",
           "description": "School information and pricing rules"
@@ -19,7 +24,11 @@
         },
         "months": {
           "type": "array",
-          "description": "List of monthly lesson records and calculations"
+          "description": "List of Jagodno monthly lesson records and calculations"
+        },
+        "privateMonths": {
+          "type": "array",
+          "description": "List of private workspace monthly lesson records and calculations"
         },
         "updatedAt": {
           "type": "string",
@@ -27,12 +36,73 @@
         }
       },
       "required": ["months", "settings"]
+    },
+    "JournalSnapshot": {
+      "title": "JournalSnapshot",
+      "description": "Immutable point-in-time backup snapshot of the entire journal database",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique snapshot identifier",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp when the snapshot was captured",
+          "maxLength": 64
+        },
+        "action": {
+          "type": "string",
+          "description": "Human-readable description of why the snapshot was saved",
+          "maxLength": 200
+        },
+        "workspace": {
+          "type": "string",
+          "enum": ["jagodno", "private"],
+          "description": "Workspace active when snapshot was created"
+        },
+        "summary": {
+          "type": "object",
+          "description": "Summary counts and totals for Jagodno and Private workspaces"
+        },
+        "snapshot": {
+          "type": "object",
+          "description": "Full WorkshopDatabase backup payload"
+        }
+      },
+      "required": ["id", "createdAt", "action", "workspace", "summary", "snapshot"]
+    },
+    "HistoryIndex": {
+      "title": "HistoryIndex",
+      "description": "Lightweight index of recent journal backup snapshots",
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "description": "Bounded list of recent snapshot metadata entries"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of the latest index update",
+          "maxLength": 64
+        }
+      },
+      "required": ["entries", "updatedAt"]
     }
   },
   "firestore": {
     "/journal/{docId}": {
       "schema": "JournalDocument",
       "description": "Central journal database document holding lesson logs and summaries"
+    },
+    "/journal_history/{snapshotId}": {
+      "schema": "JournalSnapshot",
+      "description": "Immutable point-in-time snapshots of the journal database for recovery and change history"
+    },
+    "/journal_meta/{docId}": {
+      "schema": "HistoryIndex",
+      "description": "Metadata index of recent journal snapshots"
     }
   }
 }

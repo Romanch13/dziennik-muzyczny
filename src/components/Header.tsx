@@ -16,7 +16,8 @@ import {
   Download,
   Upload,
   User,
-  Building2
+  Building2,
+  History
 } from 'lucide-react';
 import { WorkspaceType } from '../types/journal';
 
@@ -28,6 +29,7 @@ interface HeaderProps {
   onLogout: () => void;
   onOpenChangePassword: () => void;
   onOpenStats: () => void;
+  onOpenHistory: () => void;
   onExportExcel: () => void;
   onExportPdf: () => void;
   onExportJson: () => void;
@@ -48,6 +50,7 @@ export const Header: React.FC<HeaderProps> = ({
   onLogout,
   onOpenChangePassword,
   onOpenStats,
+  onOpenHistory,
   onExportExcel,
   onExportPdf,
   onExportJson,
@@ -246,6 +249,20 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="hidden xl:inline">Wgraj JSON</span>
               </button>
             )}
+
+            {/* History & Auto-Backups */}
+            <button
+              onClick={onOpenHistory}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer active:scale-95 ${
+                isLight
+                  ? 'bg-white/90 hover:bg-white text-slate-700 border-slate-200/90 shadow-xs'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700'
+              }`}
+              title="Historia zmian i kopie zapasowe"
+            >
+              <History className="w-3.5 h-3.5 text-amber-500" />
+              <span className="hidden lg:inline">Historia</span>
+            </button>
 
             {/* Students stats summary */}
             <button
