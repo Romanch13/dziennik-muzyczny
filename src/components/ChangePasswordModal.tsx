@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyRound, X, Check, AlertCircle } from 'lucide-react';
+import { KeyRound, X, Check, AlertCircle, Eye, EyeOff } from 'lucide-react';
 
 interface ChangePasswordModalProps {
   isOpen: boolean;
@@ -14,6 +14,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 }) => {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -22,11 +23,11 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 4) {
+    if (newPassword.trim().length < 4) {
       setError('Hasło musi zawierać minimum 4 znaki.');
       return;
     }
-    if (newPassword !== confirmPassword) {
+    if (newPassword.trim() !== confirmPassword.trim()) {
       setError('Hasła nie są identyczne.');
       return;
     }
@@ -46,13 +47,16 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
         onClose();
       }, 1500);
     } else {
-      setError('Błąd podczas zapisywania hasła na serwerze.');
+      setError('Błąd podczas zapisywania hasła.');
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
-      <div 
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in"
+      onClick={onClose}
+    >
+      <div
         className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl relative"
         onClick={(e) => e.stopPropagation()}
       >
@@ -62,11 +66,12 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               <KeyRound className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white">Zmień hasło edytora</h3>
+              <h3 className="text-base font-bold text-white">Zmień hasło</h3>
               <p className="text-xs text-slate-400">Dostęp do edycji dziennika</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1 text-slate-400 hover:text-white rounded-lg transition-colors cursor-pointer"
           >
@@ -80,7 +85,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               <Check className="w-6 h-6" />
             </div>
             <h4 className="text-base font-bold text-white">Hasło zostało zmienione!</h4>
-            <p className="text-xs text-slate-400">Nowe hasło zostało zapisane na serwerze.</p>
+            <p className="text-xs text-slate-400">Nowe hasło zostało zapisane i zsynchronizowane.</p>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
@@ -88,13 +93,26 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 Nowe hasło:
               </label>
-              <input
-                type="password"
-                placeholder="Wpisz nowe hasło..."
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                className="w-full bg-slate-800/80 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-              />
+              <div className="relative">
+                <input
+                  type={showPasswords ? 'text' : 'password'}
+                  autoFocus
+                  placeholder="Wpisz nowe hasło..."
+                  value={newPassword}
+                  onChange={(e) => {
+                    setNewPassword(e.target.value);
+                    if (error) setError('');
+                  }}
+                  className="w-full bg-slate-800/80 border border-slate-700 rounded-xl px-4 py-2.5 pr-10 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPasswords((prev) => !prev)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {showPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <div>
@@ -102,10 +120,13 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
                 Powtórz nowe hasło:
               </label>
               <input
-                type="password"
+                type={showPasswords ? 'text' : 'password'}
                 placeholder="Powtórz hasło..."
                 value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  if (error) setError('');
+                }}
                 className="w-full bg-slate-800/80 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
               />
             </div>

@@ -79,6 +79,7 @@ export interface WorkshopDatabase {
     friday: TemplateStudent[];
   };
   settings: {
+    passwordHash?: string;
     defaultPasswordHint?: string;
     lastModified: string;
   };

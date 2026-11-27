@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Lock, Key, X, Eye, EyeOff, AlertCircle } from 'lucide-react';
+import { Lock, X, Eye, EyeOff, AlertCircle } from 'lucide-react';
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -8,11 +8,11 @@ interface LoginModalProps {
   isPasswordChanged?: boolean;
 }
 
-export const LoginModal: React.FC<LoginModalProps> = ({ 
-  isOpen, 
-  onClose, 
-  onLogin, 
-  isPasswordChanged = false 
+export const LoginModal: React.FC<LoginModalProps> = ({
+  isOpen,
+  onClose,
+  onLogin,
+  isPasswordChanged = false
 }) => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -39,16 +39,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       onClose();
     } else {
       setError(
-        isPasswordChanged 
-          ? 'Nieprawidłowe hasło. Wprowadź aktualne hasło po zmianie.' 
-          : 'Nieprawidłowe hasło. Domyślne hasło początkowe: jagodno2026'
+        isPasswordChanged
+          ? 'Nieprawidłowe hasło. Wprowadź aktualne hasło.'
+          : 'Nieprawidłowe hasło. Spróbuj ponownie.'
       );
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in">
-      <div 
+      <div
         className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl relative overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -104,26 +104,6 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-800/60 text-rose-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
               <span>{error}</span>
-            </div>
-          )}
-
-          {/* Hint for initial setup only if NOT changed */}
-          {!isPasswordChanged && (
-            <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/60 text-slate-400 text-xs flex items-start gap-2">
-              <Key className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
-              <div>
-                <span>Domyślne hasło dostępu: </span>
-                <button
-                  type="button"
-                  onClick={() => setPassword('jagodno2026')}
-                  className="font-mono font-bold text-indigo-300 underline cursor-pointer hover:text-indigo-200"
-                >
-                  jagodno2026
-                </button>
-                <span className="block text-[11px] text-slate-400 mt-0.5">
-                  (Po zalogowaniu możesz w każdej chwili zmienić hasło w ustawieniach).
-                </span>
-              </div>
             </div>
           )}
 

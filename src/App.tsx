@@ -917,6 +917,9 @@ export default function App() {
     const trimmed = password.trim();
     if (!trimmed) return false;
 
+    const inputHash = await sha256Hex(trimmed);
+    const syncedHash = data?.settings?.passwordHash || localStorage.getItem('wm_password_hash');
+
     if (isBackendOnline) {
       try {
         const res = await fetch('/api/auth/login', {
@@ -933,16 +936,14 @@ export default function App() {
           return true;
         }
       } catch (err) {
-        console.warn('Backend login attempt failed, checking local credentials:', err);
+        console.warn('Backend login attempt failed, checking synced credentials:', err);
       }
     }
 
-    // Static / client-side check (e.g. GitHub Pages or offline)
+    // Synced / client-side check (works across GitHub Pages, offline, and Firestore-synced passwords)
     try {
-      const inputHash = await sha256Hex(trimmed);
-      const customHash = localStorage.getItem('wm_password_hash');
       const defaultHash = await sha256Hex('jagodno2026');
-      const expectedHash = customHash || defaultHash;
+      const expectedHash = syncedHash || defaultHash;
 
       if (inputHash === expectedHash) {
         const localToken = 'local-auth-' + Math.random().toString(36).substring(2) + '-' + Date.now().toString(36);
@@ -1001,7 +1002,7 @@ export default function App() {
       }
     }
 
-    // Always update local storage hash as well
+    // Always update local storage hash and synced Firestore settings
     try {
       const newHash = await sha256Hex(trimmed);
       localStorage.setItem('wm_password_hash', newHash);
@@ -1010,11 +1011,14 @@ export default function App() {
           ...data,
           settings: {
             ...data.settings,
+            passwordHash: newHash,
             defaultPasswordHint: 'custom'
           }
         };
         persistDatabase(updatedDb);
+        await syncFullDatabaseToBackend(updatedDb);
       }
+      showToast('Hasło zostało zmienione i zsynchronizowane!');
       return true;
     } catch {
       return false;
